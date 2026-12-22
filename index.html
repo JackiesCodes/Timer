@@ -44,6 +44,73 @@
 
 <main class="wrap">
 
+  <div class="actions" id="actionMenu">
+      <button type="button" class="btn ghost" id="menuPeople">People</button>
+      <button type="button" class="btn ghost" id="menuPayroll">Payroll run</button>
+      <button type="button" class="btn" id="printBtn">Print / PDF</button>
+      <button type="button" class="btn" id="csvBtn">Export CSV</button>
+      <button type="button" class="btn danger" id="clearBtn">Clear period</button>
+      <button type="button" class="btn ghost" id="shareBtn">Share TAIMER</button>
+      <a class="btn ghost" id="posterBtn" href="share-card.png" download="taimer-poster.png"
+         title="A poster with the QR code, to print or pass on">Get the poster</a>
+    </div>
+
+<section id="viewPeople" class="view" hidden>
+  <div class="panel">
+    <div class="panel-head">
+      <h2>People</h2>
+      <span class="muted" id="peoplePeriod">—</span>
+    </div>
+    <div class="quick">
+      <button type="button" class="btn" id="addPersonBtn">Add person</button>
+      <button type="button" class="btn ghost" id="toPayrollBtn">Payroll run</button>
+    </div>
+    <input type="text" id="peopleSearch" class="people-search" placeholder="Search name, ID or site" />
+    <div id="peopleList"></div>
+    <div class="people-foot">
+      <span id="peopleCount">—</span>
+      <b id="peopleTotal">—</b>
+    </div>
+  </div>
+</section>
+
+<section id="viewPayroll" class="view" hidden>
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Payroll run</h2>
+      <span class="muted" id="payrollPeriod">—</span>
+    </div>
+    <div class="table-scroll">
+      <table class="payroll" id="payrollTable">
+        <thead>
+          <tr>
+            <th>Person</th><th>Normal</th><th>OT 1.5×</th><th>OT 2×</th>
+            <th>Allowance</th><th>Gross</th><th>Tax</th><th>Net</th>
+          </tr>
+        </thead>
+        <tbody id="payrollBody"></tbody>
+      </table>
+    </div>
+    <p class="hint" id="payrollNote">—</p>
+    <div class="actions">
+      <button type="button" class="btn" id="payrollCsvBtn">Export payroll CSV</button>
+      <button type="button" class="btn ghost" id="payrollPrintBtn">Print this summary</button>
+      <button type="button" class="btn ghost" id="backToPeopleBtn">Back to people</button>
+    </div>
+  </div>
+</section>
+
+<section id="viewSheet" class="view">
+
+<div class="person-bar no-print" id="personBar" hidden>
+  <button type="button" class="person-step" id="prevPerson" aria-label="Previous person">‹</button>
+  <button type="button" class="person-who" id="personWho">
+    <span class="person-name" id="personName">—</span>
+    <span class="person-sub" id="personSub">—</span>
+  </button>
+  <button type="button" class="person-step" id="nextPerson" aria-label="Next person">›</button>
+</div>
+
   <!-- ─────────────── controls ─────────────── -->
   <section class="panel controls no-print">
     <div class="panel-head">
@@ -262,6 +329,42 @@
 
       </div>
       <div class="opt-group">
+        <h3>Company</h3>
+        <div class="grid">
+          <label class="field">
+            <span>Company name</span>
+            <input type="text" id="companyName" placeholder="Printed above the sheet" />
+          </label>
+          <label class="field">
+            <span>Sites</span>
+            <input type="text" id="companySites" placeholder="Lobatse, Gaborone" />
+          </label>
+        </div>
+        <p class="opt-note">The name prints at the head of every sheet. Sites are offered as choices
+        in each person's work destination.</p>
+      </div>
+
+      <div class="opt-group" id="thisPersonGroup" hidden>
+        <h3>This person</h3>
+        <div class="band-actions">
+          <button type="button" class="btn danger" id="removePersonBtn">Remove this person</button>
+        </div>
+        <p class="opt-note">Removes <b id="removeWho">this person</b> and every hour recorded for them
+        from this phone. The others are untouched.</p>
+      </div>
+
+      <div class="opt-group">
+        <h3>Everyone's sheets as a file</h3>
+        <div class="band-actions">
+          <button type="button" class="btn ghost" id="backupBtn">Back up to a file</button>
+          <button type="button" class="btn ghost" id="restoreBtn">Restore from a file</button>
+          <input type="file" id="restoreFile" accept="application/json,.json" hidden />
+        </div>
+        <p class="opt-note" id="backupNote">Every person, their hours and these settings in one file —
+        send it to the office or keep it somewhere safe. Restoring replaces what is on this phone.</p>
+      </div>
+
+      <div class="opt-group">
         <h3>Your copy</h3>
         <p class="plan-line">
           Plan <b id="planName">Free</b> · copy <b id="installId">—</b> ·
@@ -281,14 +384,7 @@
       </div>
     </details>
 
-    <div class="actions" id="actionMenu">
-      <button type="button" class="btn" id="printBtn">Print / PDF</button>
-      <button type="button" class="btn" id="csvBtn">Export CSV</button>
-      <button type="button" class="btn danger" id="clearBtn">Clear period</button>
-      <button type="button" class="btn ghost" id="shareBtn">Share TAIMER</button>
-      <a class="btn ghost" id="posterBtn" href="share-card.png" download="taimer-poster.png"
-         title="A poster with the QR code, to print or pass on">Get the poster</a>
-    </div>
+
     <p class="hint">Everything is saved on this device only — nothing is uploaded. <span id="offlineNote"></span></p>
   </section>
 
@@ -297,6 +393,7 @@
     <div class="sheet" id="sheet">
 
       <div class="sheet-title">
+        <div class="sheet-company" id="sheetCompany" hidden>—</div>
         <h1>TIME SHEET</h1>
         <div class="sheet-sub" id="sheetSub">—</div>
       </div>
@@ -308,7 +405,7 @@
         </div>
         <div class="id-row">
           <label class="id-field"><span>Nationality</span><input type="text" id="empNationality" placeholder="—" /></label>
-          <label class="id-field short"><span>Work destination</span><input type="text" id="workDest" placeholder="—" /></label>
+          <label class="id-field short"><span>Work destination</span><input type="text" id="workDest" placeholder="—" list="siteList" /><datalist id="siteList"></datalist></label>
         </div>
         <div class="id-row">
           <label class="id-field"><span>Wage standard (per hour)</span><input type="text" inputmode="decimal" id="rateMirror" placeholder="0.00" /></label>
@@ -490,18 +587,19 @@
     </div>
   </section>
 
-  <p class="site-foot no-print">
-    TAIMER <span id="appVersion">1.0</span> ·
-    <a href="terms.html">Terms</a> ·
-    <a href="privacy.html">Privacy</a> ·
-    <a href="https://taimer.cards/">taimer.cards</a>
-  </p>
-
   <p class="legend no-print">
     <span class="key rest"></span> Weekend
     <span class="key hol"></span> Public holiday
     <span class="key off"></span> Day off
     — use <b>H</b> to mark a holiday and <b>×</b> to strike a day out.
+  </p>
+</section>
+
+  <p class="site-foot no-print">
+    TAIMER <span id="appVersion">1.0</span> ·
+    <a href="terms.html">Terms</a> ·
+    <a href="privacy.html">Privacy</a> ·
+    <a href="https://taimer.cards/">taimer.cards</a>
   </p>
 
 </main>

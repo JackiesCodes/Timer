@@ -5,7 +5,7 @@
   'use strict';
 
   var STORE_KEY = 'taimer.v1';
-  var SCHEMA = 1;          // bumped when saved data needs migrating
+  var SCHEMA = 2;          // bumped when saved data needs migrating
   var VERSION = '1.0';     // shown in the footer, quoted in support
   var DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -220,34 +220,85 @@
 
   /* ── state ────────────────────────────────────────────────────────── */
 
+  // Pay settings and preferences — held per person, and as the template a
+  // new person inherits.
+  function blankProfile() {
+    return {
+      name: '', employeeId: '', nationality: '', workDest: '',
+      currency: 'BWP', rate: '', standardDay: '9', ot1Mult: '1.5', ot2Mult: '2',
+      weekendIsOt2: true, autoHolidays: true,
+      fillAm: '5', fillPm: '4', fillMode: '', fillDays: [1, 2, 3, 4, 5], fillKeep: false,
+
+      // Paid every period
+      taxOn: false, taxMethod: 'flat', taxRate: '', taxFree: '',
+      allowOn: false, allowFixed: '', allowPerDay: '', allowTaxed: true,
+      payeBasis: 'monthly', payeBands: null,   // null = the shipped table
+      // Paid yearly or on leaving, counted over benefitWindow
+      leaveOn: false, leaveDays: '1.25',
+      sevOn: false, sevDays1: '1', sevDays2: '2',
+      grantOn: false, grantPct: '', grantFixed: '',
+      benefitWindow: 'ytd', benefitFrom: '', benefitTo: ''
+    };
+  }
+
+  // Identity belongs to the person; everything else comes from the template.
+  function newPerson(template, name) {
+    var profile = Object.assign(blankProfile(), template || {});
+    profile.name = name || '';
+    profile.employeeId = '';
+    profile.nationality = '';
+    profile.workDest = profile.workDest || '';
+    profile.fillMode = '';
+    return { id: newInstallId().slice(0, 12), profile: profile, entries: {} };
+  }
+
   function defaultState() {
     var today = new Date();
     var first = new Date(today.getFullYear(), today.getMonth(), 1);
     var last = new Date(today.getFullYear(), today.getMonth() + 1, 0);
+    var first_person = newPerson();
     return {
-      profile: {
-        name: '', employeeId: '', nationality: '', workDest: '',
-        currency: 'BWP', rate: '', standardDay: '9', ot1Mult: '1.5', ot2Mult: '2',
-        weekendIsOt2: true, autoHolidays: true,
-        fillAm: '5', fillPm: '4', fillMode: '', fillDays: [1, 2, 3, 4, 5], fillKeep: false,
-
-        // Paid every period
-        taxOn: false, taxMethod: 'flat', taxRate: '', taxFree: '',
-        allowOn: false, allowFixed: '', allowPerDay: '', allowTaxed: true,
-        payeBasis: 'monthly', payeBands: null,   // null = the shipped table
-        // Paid yearly or on leaving, counted over benefitWindow
-        leaveOn: false, leaveDays: '1.25',
-        sevOn: false, sevDays1: '1', sevDays2: '2',
-        grantOn: false, grantPct: '', grantFixed: '',
-        benefitWindow: 'ytd', benefitFrom: '', benefitTo: ''
-      },
+      company: { name: '', sites: '' },
+      defaults: blankProfile(),
+      people: [first_person],
+      currentId: first_person.id,
       period: { start: iso(first), end: iso(last) },
-      entries: {},
       account: { plan: 'free', licenceKey: '', holder: '', expires: '',
                  installId: newInstallId(), since: iso(today) },
       usage: { prints: 0, exports: 0, shares: 0, posters: 0 },
       schema: SCHEMA
     };
+  }
+
+  // state.profile and state.entries keep meaning "the person being looked at",
+  // so every calculation written before people existed still works unchanged.
+  function personOf(s) {
+    var list = s.people;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === s.currentId) return list[i];
+    }
+    s.currentId = list[0].id;
+    return list[0];
+  }
+
+  function attachPersonView(s) {
+    Object.defineProperty(s, 'profile', {
+      configurable: true, get: function () { return personOf(s).profile; }
+    });
+    Object.defineProperty(s, 'entries', {
+      configurable: true, get: function () { return personOf(s).entries; }
+    });
+    return s;
+  }
+
+  function person() { return personOf(state); }
+
+  // Run something as though another person were the one on screen — how the
+  // payroll run reuses every calculation without a second copy of it.
+  function withPerson(id, fn) {
+    var was = state.currentId;
+    state.currentId = id;
+    try { return fn(); } finally { state.currentId = was; }
   }
 
   var state = load();
@@ -256,35 +307,61 @@
     var base = defaultState();
     try {
       var raw = localStorage.getItem(STORE_KEY);
-      if (!raw) return base;
+      if (!raw) return attachPersonView(base);
       var saved = JSON.parse(raw);
+
       // Sheets saved before Saturdays counted as type 2 used a Sunday-only flag.
       if (saved.profile && saved.profile.weekendIsOt2 === undefined &&
           saved.profile.sundayIsOt2 !== undefined) {
         saved.profile.weekendIsOt2 = saved.profile.sundayIsOt2;
       }
-      return {
-        profile: Object.assign(base.profile, saved.profile || {}),
+
+      // A sheet saved before the app held more than one person becomes that
+      // person, with their settings as the template for anyone added later.
+      if (!Array.isArray(saved.people) || !saved.people.length) {
+        var only = newPerson();
+        only.profile = Object.assign(blankProfile(), saved.profile || {});
+        only.entries = saved.entries || {};
+        saved.people = [only];
+        saved.currentId = only.id;
+        saved.defaults = Object.assign(blankProfile(), saved.profile || {},
+                                       { name: '', employeeId: '', nationality: '' });
+      }
+
+      var people = saved.people.map(function (p) {
+        return {
+          id: p.id || newInstallId().slice(0, 12),
+          profile: Object.assign(blankProfile(), p.profile || {}),
+          entries: p.entries || {}
+        };
+      });
+
+      return attachPersonView({
+        company: Object.assign(base.company, saved.company || {}),
+        defaults: Object.assign(blankProfile(), saved.defaults || {}),
+        people: people,
+        currentId: saved.currentId || people[0].id,
         period: Object.assign(base.period, saved.period || {}),
-        entries: saved.entries || {},
         account: Object.assign(base.account, saved.account || {}),
         usage: Object.assign(base.usage, saved.usage || {}),
-        schema: saved.schema || SCHEMA
-      };
+        schema: SCHEMA
+      });
     } catch (err) {
-      return base;
+      return attachPersonView(base);
     }
   }
 
   // Toggling a flag or clearing a day leaves an empty record behind; drop
   // those so the saved sheet does not grow without bound.
   function pruneEntries() {
-    Object.keys(state.entries).forEach(function (k) {
-      var e = state.entries[k];
-      var keep = Object.keys(e).some(function (f) {
-        return e[f] !== '' && e[f] !== false && e[f] !== null && e[f] !== undefined;
+    state.people.forEach(function (p) {
+      Object.keys(p.entries).forEach(function (k) {
+        var e = p.entries[k];
+        var keep = Object.keys(e).some(function (f) {
+          return e[f] !== '' && e[f] !== false && e[f] !== null && e[f] !== undefined;
+        });
+        if (!keep) delete p.entries[k];
       });
-      if (!keep) delete state.entries[k];
     });
   }
 
@@ -367,6 +444,52 @@
     if (span > MAX_DAYS - 1) { span = MAX_DAYS - 1; }
     for (var i = 0; i <= span; i++) { out.push(iso(addDays(fromISO(start), i))); }
     return out;
+  }
+
+  // Totals for the current person over the current period, counted from the
+  // data rather than from what happens to be on screen — so the payroll run
+  // can ask for anyone.
+  function periodTotals() {
+    var t = { a: 0, b: 0, c: 0, days: 0, blank: 0 };
+    periodDates().forEach(function (dISO) {
+      var day = calcDay(dISO);
+      t.a += day.normal;
+      t.b += day.ot1;
+      t.c += day.ot2;
+      if (day.off) return;
+      if (day.worked > 0) t.days += 1;
+      else if (!day.weekend && !day.holiday) t.blank += 1;
+    });
+    return t;
+  }
+
+  // The one place pay is worked out. The sheet and the payroll run both read
+  // it, so a change to the rules cannot reach one and miss the other.
+  function moneyFor(t) {
+    var p = state.profile;
+    var rate = num(p.rate);
+    var m1 = num(p.ot1Mult) || 1.5;
+    var m2 = num(p.ot2Mult) || 2;
+
+    var a = t.a * rate, b = t.b * rate * m1, c = t.c * rate * m2;
+    var allowance = p.allowOn ? num(p.allowFixed) + num(p.allowPerDay) * t.days : 0;
+    var gross = a + b + c + allowance;
+    var untaxed = (p.allowOn && !p.allowTaxed) ? allowance : 0;
+    var taxable = Math.max(0, gross - untaxed);
+
+    var tax = 0, band = null;
+    if (p.taxOn) {
+      if (p.taxMethod === 'paye') {
+        band = payeOn(taxable);
+        tax = band.tax;
+      } else {
+        tax = Math.max(0, taxable - num(p.taxFree)) * num(p.taxRate) / 100;
+      }
+    }
+
+    return { a: a, b: b, c: c, allowance: allowance, gross: gross,
+             taxable: taxable, tax: tax, net: gross - tax, band: band, rate: rate,
+             m1: m1, m2: m2, currency: (p.currency || '').trim() };
   }
 
   /* ── rendering ────────────────────────────────────────────────────── */
@@ -748,101 +871,73 @@
 
   function renderPay(totals) {
     var p = state.profile;
-    var rate = num(p.rate);
-    var m1 = num(p.ot1Mult) || 1.5;
-    var m2 = num(p.ot2Mult) || 2;
-    var cur = (p.currency || '').trim();
+    var m = moneyFor(totals);
+    var cur = m.currency;
+    var paid = m.rate > 0 || m.allowance > 0;
 
     $('#payAHrs').textContent = hrs(totals.a);
     $('#payBHrs').textContent = hrs(totals.b);
     $('#payCHrs').textContent = hrs(totals.c);
-    $('#payARate').textContent = '× ' + money(rate);
-    $('#payBRate').textContent = '× ' + money(rate * m1);
-    $('#payCRate').textContent = '× ' + money(rate * m2);
-    $('#hdrOt1').textContent = m1 + '×';
-    $('#hdrOt2').textContent = m2 + '×';
+    $('#payARate').textContent = '× ' + money(m.rate);
+    $('#payBRate').textContent = '× ' + money(m.rate * m.m1);
+    $('#payCRate').textContent = '× ' + money(m.rate * m.m2);
+    $('#hdrOt1').textContent = m.m1 + '×';
+    $('#hdrOt2').textContent = m.m2 + '×';
 
-    if (rate <= 0) {
-      renderAllowance(totals, cur);
-      lastGross = 0;
-      $('#payA').textContent = '—';
-      $('#payB').textContent = '—';
-      $('#payC').textContent = '—';
-      $('#payTotal').textContent = '—';
-      $('#payNote').textContent = 'Add a rate per hour to see earnings.';
-      $('#payTax').textContent = '—';
-      $('#payNet').textContent = '—';
-      $('#taxRow').hidden = !p.taxOn;
-      $('#netRow').hidden = !p.taxOn;
-      $('#taxRateLbl').textContent = days(num(p.taxRate)) + '%';
-      return;
-    }
+    renderAllowance(totals, m);
+    lastGross = m.gross;
 
-    var a = totals.a * rate, b = totals.b * rate * m1, c = totals.c * rate * m2;
-    var allowance = renderAllowance(totals, cur);
-    var gross = a + b + c + allowance;
-    lastGross = gross;
-    $('#payA').textContent = cur + ' ' + money(a);
-    $('#payB').textContent = cur + ' ' + money(b);
-    $('#payC').textContent = cur + ' ' + money(c);
-    $('#payTotal').textContent = cur + ' ' + money(gross);
-    $('#payNote').textContent = 'Type 1 pays ' + m1 + '× the hourly rate; type 2 pays ' + m2 + '×.';
+    var cash = function (v) { return paid ? cur + ' ' + money(v) : '—'; };
+    $('#payA').textContent = cash(m.a);
+    $('#payB').textContent = cash(m.b);
+    $('#payC').textContent = cash(m.c);
+    $('#payTotal').textContent = cash(m.gross);
+    $('#payNote').textContent = paid
+      ? 'Type 1 pays ' + m.m1 + '× the hourly rate; type 2 pays ' + m.m2 + '×.'
+      : 'Add a rate per hour to see earnings.';
 
-    // An allowance the employer does not tax is taken out before the tax
-    // is worked out, and put back for the net.
-    renderTax(gross, cur, p.allowOn && !p.allowTaxed ? allowance : 0);
+    renderTax(m, cur, paid);
   }
 
-  // Returns what the allowance comes to, and fills its row.
-  function renderAllowance(totals, cur) {
+  function renderAllowance(totals, m) {
     var p = state.profile;
     $('#allowRow').hidden = !p.allowOn;
-    if (!p.allowOn) return 0;
+    if (!p.allowOn) return;
 
     var fixed = num(p.allowFixed);
     var perDay = num(p.allowPerDay);
-    var amount = fixed + perDay * totals.days;
-
     $('#allowQty').textContent = perDay > 0
       ? totals.days + ' day' + (totals.days === 1 ? '' : 's') : '—';
     $('#allowRate').textContent = perDay > 0
       ? (fixed > 0 ? money(fixed) + ' + ' : '') + money(perDay) + '/day'
       : (p.allowTaxed ? 'taxable' : 'not taxed');
-    $('#allowPay').textContent = num(p.rate) > 0 || amount > 0
-      ? cur + ' ' + money(amount) : '—';
-    return amount;
+    $('#allowPay').textContent = m.currency + ' ' + money(m.allowance);
   }
 
-  function renderTax(gross, cur, untaxed) {
+  function renderTax(m, cur, paid) {
     var p = state.profile;
     $('#taxRow').hidden = !p.taxOn;
     $('#netRow').hidden = !p.taxOn;
     if (!p.taxOn) return;
 
-    var taxableGross = Math.max(0, gross - (untaxed || 0));
-    var tax, label;
-
     if (p.taxMethod === 'paye') {
-      var r = payeOn(taxableGross);
-      var b = r.bands[r.band];
-      tax = r.tax;
-      label = 'band ' + (r.band + 1) + ' · ' + days(num(b.rate)) + '%';
+      var band = m.band || payeOn(m.taxable);
+      var b = band.bands[band.band];
       $('#taxRow').querySelector('th').textContent = 'Less PAYE';
-      $('#payNote').textContent = taxableGross > 0
-        ? 'PAYE on ' + cur + ' ' + money(taxableGross) + ': ' + money(r.bases[r.band]) +
-          ' + ' + days(num(b.rate)) + '% above ' + money(num(b.from) / r.div) +
-          ' (' + (r.div === 12 ? 'monthly' : 'annual') + ' bands).'
+      $('#taxRateLbl').textContent = 'band ' + (band.band + 1) + ' · ' + days(num(b.rate)) + '%';
+      $('#payNote').textContent = m.taxable > 0
+        ? 'PAYE on ' + cur + ' ' + money(m.taxable) + ': ' + money(band.bases[band.band]) +
+          ' + ' + days(num(b.rate)) + '% above ' + money(num(b.from) / band.div) +
+          ' (' + (band.div === 12 ? 'monthly' : 'annual') + ' bands).'
         : 'PAYE bands apply once there are earnings.';
     } else {
-      var taxable = Math.max(0, taxableGross - num(p.taxFree));
-      tax = taxable * num(p.taxRate) / 100;
-      label = days(num(p.taxRate)) + '% of ' + money(taxable);
       $('#taxRow').querySelector('th').textContent = 'Less tax';
+      $('#taxRateLbl').textContent = days(num(p.taxRate)) + '% of ' +
+        money(Math.max(0, m.taxable - num(p.taxFree)));
     }
 
-    $('#taxRateLbl').textContent = label;
-    $('#payTax').textContent = cur + ' ' + money(tax);
-    $('#payNet').textContent = cur + ' ' + money(gross - tax);
+    $('#payTax').textContent = paid ? cur + ' ' + money(m.tax) : '—';
+    $('#payNet').textContent = paid ? cur + ' ' + money(m.net) : '—';
   }
 
   var MAX_DAYS = 367;
@@ -855,6 +950,180 @@
       (span > MAX_DAYS
         ? span + ' days · showing the first ' + MAX_DAYS
         : span + ' day' + (span === 1 ? '' : 's'));
+  }
+
+  /* ── people, payroll, company ─────────────────────────────────────── */
+
+  var view = 'sheet';
+
+  function showView(name) {
+    view = name;
+    $('#viewSheet').hidden = name !== 'sheet';
+    $('#viewPeople').hidden = name !== 'people';
+    $('#viewPayroll').hidden = name !== 'payroll';
+
+    // Print, export and clear act on a sheet, so they only offer themselves
+    // where there is one.
+    ['#printBtn', '#csvBtn', '#clearBtn'].forEach(function (sel) {
+      $(sel).hidden = name !== 'sheet';
+    });
+    $('#menuPeople').hidden = name === 'people';
+    $('#menuPayroll').hidden = name === 'payroll';
+    if (name === 'people') renderPeople();
+    if (name === 'payroll') renderPayroll();
+    window.scrollTo(0, 0);
+  }
+
+  function personLabel(p) {
+    return (p.profile.name || '').trim() || 'Unnamed';
+  }
+
+  // What a person's period comes to, without disturbing the sheet on screen.
+  function summaryOf(p) {
+    return withPerson(p.id, function () {
+      var t = periodTotals();
+      var m = moneyFor(t);
+      return { id: p.id, name: personLabel(p), profile: p.profile, t: t, m: m };
+    });
+  }
+
+  function everyone() { return state.people.map(summaryOf); }
+
+  function renderPeople() {
+    var q = ($('#peopleSearch').value || '').trim().toLowerCase();
+    var rows = everyone();
+    var bill = 0, shown = 0;
+
+    $('#peoplePeriod').textContent = state.period.start + ' → ' + state.period.end;
+
+    $('#peopleList').innerHTML = rows.map(function (r) {
+      bill += r.m.gross;
+      var hay = (r.name + ' ' + (r.profile.employeeId || '') + ' ' + (r.profile.workDest || '')).toLowerCase();
+      if (q && hay.indexOf(q) === -1) return '';
+      shown += 1;
+
+      var worked = r.t.a + r.t.b + r.t.c;
+      var state_ = worked > 0 && r.t.blank === 0 ? 'Sheet complete'
+        : worked > 0 ? r.t.blank + ' weekday' + (r.t.blank === 1 ? '' : 's') + ' still blank'
+        : 'Not started';
+      var cls = worked > 0 && r.t.blank === 0 ? '' : (worked > 0 ? ' gap' : ' idle');
+
+      return '<button type="button" class="person-row' + cls +
+        (r.id === state.currentId ? ' on' : '') + '" data-person="' + r.id + '">' +
+        '<span class="top"><span class="nm">' + esc(r.name) + '</span>' +
+        '<span class="pay">' + (r.m.rate > 0 || r.m.allowance > 0
+          ? esc(r.m.currency) + ' ' + money(r.m.gross) : '—') + '</span></span>' +
+        '<span class="mid sub"><span>' + esc([r.profile.employeeId, r.profile.workDest]
+          .filter(Boolean).join(' · ') || 'no ID or site yet') + '</span>' +
+        '<span>' + hrs(worked) + ' h' + (r.t.b + r.t.c > 0 ? ' · ' + hrs(r.t.b + r.t.c) + ' OT' : '') +
+        '</span></span>' +
+        '<span class="state">' + state_ + '</span></button>';
+    }).join('') || '<p class="hint">Nobody matches that search.</p>';
+
+    $('#peopleCount').textContent = shown === rows.length
+      ? rows.length + ' ' + (rows.length === 1 ? 'person' : 'people') + ' · this period'
+      : shown + ' of ' + rows.length + ' shown';
+    $('#peopleTotal').textContent = bill > 0
+      ? (state.profile.currency || '').trim() + ' ' + money(bill) : '—';
+  }
+
+  function renderPayroll() {
+    var rows = everyone();
+    var cur = (state.profile.currency || '').trim();
+    var sum = { a: 0, b: 0, c: 0, allow: 0, gross: 0, tax: 0, net: 0 };
+
+    $('#payrollPeriod').textContent = state.period.start + ' → ' + state.period.end +
+      ' · ' + rows.length + ' ' + (rows.length === 1 ? 'person' : 'people');
+
+    $('#payrollBody').innerHTML = rows.map(function (r) {
+      sum.a += r.t.a; sum.b += r.t.b; sum.c += r.t.c;
+      sum.allow += r.m.allowance; sum.gross += r.m.gross; sum.tax += r.m.tax; sum.net += r.m.net;
+      return '<tr><td class="who" data-person="' + r.id + '">' + esc(r.name) +
+        '<small>' + esc(r.profile.employeeId || '—') +
+        (r.profile.workDest ? ' · ' + esc(r.profile.workDest) : '') + '</small></td>' +
+        '<td>' + hrs(r.t.a) + '</td><td>' + hrs(r.t.b) + '</td><td>' + hrs(r.t.c) + '</td>' +
+        '<td>' + money(r.m.allowance) + '</td>' +
+        '<td><b>' + money(r.m.gross) + '</b></td>' +
+        '<td class="tax">' + (r.m.tax > 0 ? '−' + money(r.m.tax) : money(0)) + '</td>' +
+        '<td><b>' + money(r.m.net) + '</b></td></tr>';
+    }).join('') +
+      '<tr class="bill"><td>Wage bill</td><td>' + hrs(sum.a) + '</td><td>' + hrs(sum.b) +
+      '</td><td>' + hrs(sum.c) + '</td><td>' + money(sum.allow) + '</td><td>' + money(sum.gross) +
+      '</td><td>' + (sum.tax > 0 ? '−' + money(sum.tax) : money(0)) + '</td><td>' + money(sum.net) +
+      '</td></tr>';
+
+    $('#payrollNote').textContent = cur
+      ? 'Amounts in ' + cur + '. Each person is worked out with their own rate and settings — tap a name to open that sheet.'
+      : 'Tap a name to open that person\'s sheet.';
+  }
+
+  function esc(v) {
+    return String(v == null ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function switchTo(id) {
+    state.currentId = id;
+    save();
+    syncProfileInputs();
+    renderHeader();
+    renderRows();
+    renderPersonBar();
+    showView('sheet');
+  }
+
+  function renderPersonBar() {
+    var many = state.people.length > 1;
+    $('#personBar').hidden = !many;
+    $('#thisPersonGroup').hidden = !many;
+    $('#removeWho').textContent = personLabel(person());
+    if (!many) return;
+    var i = state.people.indexOf(person());
+    $('#personName').textContent = personLabel(person());
+    $('#personSub').textContent = [person().profile.employeeId, person().profile.workDest]
+      .filter(Boolean).concat('person ' + (i + 1) + ' of ' + state.people.length).join(' · ');
+  }
+
+  function stepPerson(dir) {
+    var i = state.people.indexOf(person());
+    var next = state.people[(i + dir + state.people.length) % state.people.length];
+    switchTo(next.id);
+  }
+
+  function addPerson() {
+    var name = window.prompt('Name of the person to add');
+    if (name === null) return;
+    var p = newPerson(state.defaults, name.trim());
+    state.people.push(p);
+    save();
+    switchTo(p.id);
+  }
+
+  function removePerson() {
+    if (state.people.length < 2) {
+      window.alert('This is the only person on this phone. Clear the period instead if you want to start again.');
+      return;
+    }
+    var who = personLabel(person());
+    if (!window.confirm('Remove ' + who + ' and every hour recorded for them? This cannot be undone.')) return;
+    var i = state.people.indexOf(person());
+    state.people.splice(i, 1);
+    state.currentId = state.people[Math.max(0, i - 1)].id;
+    save();
+    switchTo(state.currentId);
+  }
+
+  function renderCompany() {
+    var c = state.company;
+    if ($('#companyName') !== document.activeElement) $('#companyName').value = c.name || '';
+    if ($('#companySites') !== document.activeElement) $('#companySites').value = c.sites || '';
+    $('#sheetCompany').hidden = !(c.name || '').trim();
+    $('#sheetCompany').textContent = (c.name || '').trim();
+    $('#siteList').innerHTML = (c.sites || '').split(',')
+      .map(function (x) { return x.trim(); })
+      .filter(Boolean)
+      .map(function (x) { return '<option value="' + esc(x) + '"></option>'; })
+      .join('');
   }
 
   /* ── bindings: profile & settings fields ──────────────────────────── */
@@ -919,7 +1188,11 @@
         if (value !== el.value) el.value = value;
       }
       state.profile[pair[1]] = value;
+      if (['name', 'employeeId', 'nationality'].indexOf(pair[1]) === -1) {
+        state.defaults[pair[1]] = value;      // what a new person inherits
+      }
       syncProfileInputs();
+      renderPersonBar();
       refresh();
     }
     // A phone's date picker commits with 'change', a keyboard with 'input';
@@ -1498,6 +1771,129 @@
     });
   });
 
+  /* ── bindings: people, payroll, company, backup ───────────────────── */
+
+  $('#menuPeople').addEventListener('click', function () { showView('people'); });
+  $('#menuPayroll').addEventListener('click', function () { showView('payroll'); });
+  $('#toPayrollBtn').addEventListener('click', function () { showView('payroll'); });
+  $('#backToPeopleBtn').addEventListener('click', function () { showView('people'); });
+  $('#addPersonBtn').addEventListener('click', addPerson);
+  $('#removePersonBtn').addEventListener('click', removePerson);
+  $('#peopleSearch').addEventListener('input', renderPeople);
+
+  $('#peopleList').addEventListener('click', function (ev) {
+    var row = ev.target.closest('[data-person]');
+    if (row) switchTo(row.getAttribute('data-person'));
+  });
+
+  $('#payrollBody').addEventListener('click', function (ev) {
+    var cell = ev.target.closest('[data-person]');
+    if (cell) switchTo(cell.getAttribute('data-person'));
+  });
+
+  $('#prevPerson').addEventListener('click', function () { stepPerson(-1); });
+  $('#nextPerson').addEventListener('click', function () { stepPerson(1); });
+  $('#personWho').addEventListener('click', function () { showView('people'); });
+
+  [['#companyName', 'name'], ['#companySites', 'sites']].forEach(function (pair) {
+    var el = $(pair[0]);
+    function take() { state.company[pair[1]] = el.value; renderCompany(); save(); }
+    el.addEventListener('input', take);
+    el.addEventListener('change', take);
+  });
+
+  $('#payrollPrintBtn').addEventListener('click', function () { countUse('prints'); window.print(); });
+
+  $('#payrollCsvBtn').addEventListener('click', function () {
+    countUse('exports');
+    var cur = (state.profile.currency || '').trim();
+    var lines = [];
+    var sum = { a: 0, b: 0, c: 0, allow: 0, gross: 0, tax: 0, net: 0 };
+
+    lines.push(['TAIMER payroll run'].join(','));
+    if ((state.company.name || '').trim()) lines.push(['Company', csv(state.company.name)].join(','));
+    lines.push(['Period', csv(state.period.start + ' to ' + state.period.end)].join(','));
+    lines.push(['Currency', csv(cur)].join(','));
+    lines.push('');
+    lines.push('Person,Employee ID,Site,Rate,Normal (A),OT 1.5x (B),OT 2x (C),Days worked,Allowance,Gross,Tax,Net');
+
+    everyone().forEach(function (r) {
+      sum.a += r.t.a; sum.b += r.t.b; sum.c += r.t.c;
+      sum.allow += r.m.allowance; sum.gross += r.m.gross; sum.tax += r.m.tax; sum.net += r.m.net;
+      lines.push([
+        csv(r.name), csv(r.profile.employeeId || ''), csv(r.profile.workDest || ''),
+        plain(r.m.rate), hrs(r.t.a), hrs(r.t.b), hrs(r.t.c), r.t.days,
+        plain(r.m.allowance), plain(r.m.gross), plain(r.m.tax), plain(r.m.net)
+      ].join(','));
+    });
+
+    lines.push('');
+    lines.push(['Wage bill', '', '', '', hrs(sum.a), hrs(sum.b), hrs(sum.c), '',
+                plain(sum.allow), plain(sum.gross), plain(sum.tax), plain(sum.net)].join(','));
+
+    download('taimer-payroll-' + state.period.start + '-to-' + state.period.end + '.csv',
+             lines.join('\n'), 'text/csv;charset=utf-8');
+  });
+
+  // Everything on this phone as one file, and back again.
+  $('#backupBtn').addEventListener('click', function () {
+    flushSave();
+    var copy = {
+      taimer: 'backup', version: VERSION, schema: SCHEMA, madeOn: iso(new Date()),
+      company: state.company, defaults: state.defaults, people: state.people,
+      currentId: state.currentId, period: state.period, usage: state.usage
+    };
+    download('taimer-backup-' + iso(new Date()) + '.json',
+             JSON.stringify(copy, null, 2), 'application/json');
+    $('#backupNote').textContent = 'Backed up ' + state.people.length + ' ' +
+      (state.people.length === 1 ? 'person' : 'people') + '. Keep the file somewhere safe.';
+  });
+
+  $('#restoreBtn').addEventListener('click', function () { $('#restoreFile').click(); });
+
+  $('#restoreFile').addEventListener('change', function () {
+    var file = this.files && this.files[0];
+    this.value = '';
+    if (!file) return;
+
+    var reader = new FileReader();
+    reader.onload = function () {
+      var data;
+      try { data = JSON.parse(reader.result); } catch (err) { data = null; }
+
+      if (!data || !Array.isArray(data.people) || !data.people.length) {
+        $('#backupNote').textContent = 'That file is not a TAIMER backup.';
+        return;
+      }
+      if (!window.confirm('Restore ' + data.people.length + ' ' +
+            (data.people.length === 1 ? 'person' : 'people') +
+            ' from this file? Everything on this phone is replaced.')) return;
+
+      state.company = Object.assign({ name: '', sites: '' }, data.company || {});
+      state.defaults = Object.assign(blankProfile(), data.defaults || {});
+      state.people = data.people.map(function (x) {
+        return {
+          id: x.id || newInstallId().slice(0, 12),
+          profile: Object.assign(blankProfile(), x.profile || {}),
+          entries: x.entries || {}
+        };
+      });
+      state.currentId = data.currentId || state.people[0].id;
+      if (data.period) state.period = Object.assign(state.period, data.period);
+
+      flushSave();
+      $('#backupNote').textContent = 'Restored ' + state.people.length + ' ' +
+        (state.people.length === 1 ? 'person' : 'people') + ' from ' + esc(file.name) + '.';
+      syncProfileInputs();
+      renderCompany();
+      renderHeader();
+      renderRows();
+      renderPersonBar();
+      showView('people');
+    };
+    reader.readAsText(file);
+  });
+
   /* ── the phone's menu ─────────────────────────────────────────────── */
 
   var menuBtn = $('#menuBtn'), actionMenu = $('#actionMenu');
@@ -1551,6 +1947,9 @@
 
   syncProfileInputs();
   renderAccount();
+  renderCompany();
+  renderPersonBar();
+  showView('sheet');
   applyStoredLicence();
   bindQuickFill();
   renderHeader();

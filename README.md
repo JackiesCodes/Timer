@@ -8,6 +8,31 @@ A / B / C summary — with the arithmetic done for you.
 
 Open `index.html` in a browser. No build step, no server, no account.
 
+## One person, or a crew
+
+TAIMER opens on a single time card and behaves exactly as it always has. Add a
+second person and it grows into something a site or an office can run on:
+
+* **People** becomes the home screen — everyone with their hours, their pay and
+  whether the sheet is finished (*"4 weekdays still blank"* is what a foreman
+  needs to know on the 22nd). Search by name, employee number or site.
+* **A person switcher** sits above the sheet, so the whole crew can be filled in
+  without going back and forth.
+* **Payroll run** puts everybody in one table for the period — normal, overtime,
+  allowance, gross, tax, net, and the wage bill — with one CSV for the lot.
+* **Each person keeps their own settings.** A supervisor on a different rate, a
+  different standard day, a different allowance: all per person. What you set is
+  remembered as the template the next person inherits.
+* **Company name and sites** print at the head of every sheet, and the sites are
+  offered as choices when setting someone's work destination.
+* **Back up to a file and restore it** on another phone — everybody's sheets in
+  one file, sent however you like. It is a copy, not live sync: two phones
+  editing at once would need accounts and a server, which this deliberately
+  avoids.
+
+Nothing is locked, nothing needs an account, and it all still works with no
+signal.
+
 ## What it does
 
 * **Sheet header** — name, employee ID, nationality, work destination and the
